@@ -29,6 +29,10 @@ jobs:
       contents: read
       issues: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: pnpm-lock.yaml
+          sparse-checkout-cone-mode: false
       - name: Check bundled SQLite version
         id: check
         env:
@@ -46,7 +50,14 @@ jobs:
           fi
           threshold_number=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
 
-          metadata=$(curl -fsSL https://registry.npmjs.org/better-sqlite3/latest)
+          # Check the version this repo actually locks; once it bundles the threshold
+          # the watch has done its job and stays quiet.
+          locked=$(sed -nE 's/^  better-sqlite3@([0-9][^:]*):$/\1/p' pnpm-lock.yaml | head -1)
+          if [ -z "$locked" ]; then
+            echo "::error::Could not read the locked better-sqlite3 version from pnpm-lock.yaml"
+            exit 1
+          fi
+          metadata=$(curl -fsSL "https://registry.npmjs.org/better-sqlite3/$locked")
           version=$(jq -r '.version' <<<"$metadata")
           tarball=$(jq -r '.dist.tarball' <<<"$metadata")
           integrity=$(jq -r '.dist.integrity' <<<"$metadata")
@@ -71,6 +82,19 @@ jobs:
           fi
 
           echo "better-sqlite3 $version bundles SQLite $sqlite_version; threshold $THRESHOLD"
+          if [ "$sqlite_number" -ge "$threshold_number" ]; then
+            echo "Locked better-sqlite3 $version already bundles SQLite >= $THRESHOLD."
+            exit 0
+          fi
+          latest=$(curl -fsSL https://registry.npmjs.org/better-sqlite3/latest | jq -r '.version')
+          latest_tgz=$(curl -fsSL "https://registry.npmjs.org/better-sqlite3/$latest" | jq -r '.dist.tarball')
+          curl -fsSL "$latest_tgz" -o "$workdir/latest.tgz"
+          mkdir -p "$workdir/latest"
+          tar -xzf "$workdir/latest.tgz" -C "$workdir/latest" "$header"
+          sqlite_number=$(sed -nE 's/^#define SQLITE_VERSION_NUMBER[[:space:]]+([0-9]+).*/\1/p' "$workdir/latest/$header")
+          sqlite_version=$(sed -nE 's/^#define SQLITE_VERSION[[:space:]]+"([0-9.]+)".*/\1/p' "$workdir/latest/$header")
+          version=$latest
+          echo "latest better-sqlite3 $version bundles SQLite $sqlite_version"
           if [ "$sqlite_number" -lt "$threshold_number" ]; then
             echo "SQLite $THRESHOLD is not bundled yet."
             exit 0
