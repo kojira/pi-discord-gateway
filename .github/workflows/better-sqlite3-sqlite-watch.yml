@@ -50,51 +50,46 @@ jobs:
           fi
           threshold_number=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
 
-          # Check the version this repo actually locks; once it bundles the threshold
-          # the watch has done its job and stays quiet.
+          # Download a published version, verify its tarball, and read the SQLite
+          # version from deps/sqlite3/sqlite3.h (the amalgamation better-sqlite3 uses).
+          workdir=$(mktemp -d)
+          header=package/deps/sqlite3/sqlite3.h
+          bundled_sqlite() {
+            local spec=$1 dir metadata tarball integrity actual
+            dir=$(mktemp -d -p "$workdir")
+            metadata=$(curl -fsSL "https://registry.npmjs.org/better-sqlite3/$spec")
+            version=$(jq -r '.version' <<<"$metadata")
+            tarball=$(jq -r '.dist.tarball' <<<"$metadata")
+            integrity=$(jq -r '.dist.integrity' <<<"$metadata")
+            curl -fsSL "$tarball" -o "$dir/package.tgz"
+            actual="sha512-$(openssl dgst -sha512 -binary "$dir/package.tgz" | base64 -w0)"
+            if [ "$actual" != "$integrity" ]; then
+              echo "::error::Tarball integrity mismatch for better-sqlite3 $version"
+              exit 1
+            fi
+            tar -xzf "$dir/package.tgz" -C "$dir" "$header"
+            sqlite_number=$(sed -nE 's/^#define SQLITE_VERSION_NUMBER[[:space:]]+([0-9]+).*/\1/p' "$dir/$header")
+            sqlite_version=$(sed -nE 's/^#define SQLITE_VERSION[[:space:]]+"([0-9.]+)".*/\1/p' "$dir/$header")
+            if ! [[ "$sqlite_number" =~ ^[0-9]+$ ]] || [ -z "$sqlite_version" ]; then
+              echo "::error::Could not read SQLITE_VERSION from $header in better-sqlite3 $version"
+              exit 1
+            fi
+            echo "better-sqlite3 $version bundles SQLite $sqlite_version; threshold $THRESHOLD"
+          }
+
+          # The version this repo locks: once it bundles the threshold, the watch is done.
           locked=$(sed -nE 's/^  better-sqlite3@([0-9][^:]*):$/\1/p' pnpm-lock.yaml | head -1)
           if [ -z "$locked" ]; then
             echo "::error::Could not read the locked better-sqlite3 version from pnpm-lock.yaml"
             exit 1
           fi
-          metadata=$(curl -fsSL "https://registry.npmjs.org/better-sqlite3/$locked")
-          version=$(jq -r '.version' <<<"$metadata")
-          tarball=$(jq -r '.dist.tarball' <<<"$metadata")
-          integrity=$(jq -r '.dist.integrity' <<<"$metadata")
-
-          workdir=$(mktemp -d)
-          curl -fsSL "$tarball" -o "$workdir/package.tgz"
-          actual_integrity="sha512-$(openssl dgst -sha512 -binary "$workdir/package.tgz" | base64 -w0)"
-          if [ "$actual_integrity" != "$integrity" ]; then
-            echo "::error::Tarball integrity mismatch for better-sqlite3 $version"
-            exit 1
-          fi
-
-          # deps/sqlite3/sqlite3.h is the header of the amalgamation that
-          # better-sqlite3 compiles, so it is the authoritative bundled version.
-          header=package/deps/sqlite3/sqlite3.h
-          tar -xzf "$workdir/package.tgz" -C "$workdir" "$header"
-          sqlite_number=$(sed -nE 's/^#define SQLITE_VERSION_NUMBER[[:space:]]+([0-9]+).*/\1/p' "$workdir/$header")
-          sqlite_version=$(sed -nE 's/^#define SQLITE_VERSION[[:space:]]+"([0-9.]+)".*/\1/p' "$workdir/$header")
-          if [ -z "$sqlite_number" ] || [ -z "$sqlite_version" ]; then
-            echo "::error::Could not read SQLITE_VERSION from $header in better-sqlite3 $version"
-            exit 1
-          fi
-
-          echo "better-sqlite3 $version bundles SQLite $sqlite_version; threshold $THRESHOLD"
+          bundled_sqlite "$locked"
           if [ "$sqlite_number" -ge "$threshold_number" ]; then
             echo "Locked better-sqlite3 $version already bundles SQLite >= $THRESHOLD."
             exit 0
           fi
-          latest=$(curl -fsSL https://registry.npmjs.org/better-sqlite3/latest | jq -r '.version')
-          latest_tgz=$(curl -fsSL "https://registry.npmjs.org/better-sqlite3/$latest" | jq -r '.dist.tarball')
-          curl -fsSL "$latest_tgz" -o "$workdir/latest.tgz"
-          mkdir -p "$workdir/latest"
-          tar -xzf "$workdir/latest.tgz" -C "$workdir/latest" "$header"
-          sqlite_number=$(sed -nE 's/^#define SQLITE_VERSION_NUMBER[[:space:]]+([0-9]+).*/\1/p' "$workdir/latest/$header")
-          sqlite_version=$(sed -nE 's/^#define SQLITE_VERSION[[:space:]]+"([0-9.]+)".*/\1/p' "$workdir/latest/$header")
-          version=$latest
-          echo "latest better-sqlite3 $version bundles SQLite $sqlite_version"
+
+          bundled_sqlite latest
           if [ "$sqlite_number" -lt "$threshold_number" ]; then
             echo "SQLite $THRESHOLD is not bundled yet."
             exit 0

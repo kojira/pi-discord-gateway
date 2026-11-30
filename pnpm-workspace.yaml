@@ -11,7 +11,7 @@ minimumReleaseAge: 10080
 onlyBuiltDependencies:
   - esbuild
 ignoredBuiltDependencies:
-  # better-sqlite3 13 ships prebuilt N-API binaries for every platform; no node-gyp build.
+  # better-sqlite3 13 ships prebuilt N-API binaries for supported platforms; no node-gyp build.
   - better-sqlite3
   - '@google/genai'
   - koffi
