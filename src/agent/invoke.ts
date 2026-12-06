@@ -494,8 +494,10 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
     // Error text of the latest assistant turn only, used as the cause of a later suspension.
     let lastProviderError = '';
     let lastAssistantFailed = false;
-    // Pi parks the parent after a successful async launch; the native completion
-    // notice resumes it later. A parked run is waiting, not a missing reply.
+    // Pi parks a run that is waiting, not missing a reply: after a successful async
+    // launch (the native completion notice resumes it), and after a finish_work /
+    // wait_for_user batched with other tools (blocked; the work stays active until
+    // the next user input).
     let parked = false;
     // A Pi run is in progress (agent_start..agent_settled), with or without a Gateway request.
     let runActive = false;
@@ -1226,7 +1228,6 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
 
       if (
         message?.type === 'tool_execution_end' &&
-        message.isError !== true &&
         message.result?.terminate === true &&
         message.result?.park === true
       ) {

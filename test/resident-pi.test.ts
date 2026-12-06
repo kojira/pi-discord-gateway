@@ -76,7 +76,9 @@ const reply = (message) => {
   send({ type: 'agent_start', runId });
   send({ type: 'message_start', message: { role: 'user', content: message } });
   if (message.includes('park')) {
-    send({ type: 'tool_execution_end', isError: false, result: { terminate: true, park: true } });
+    // A blocked work decision (finish_work batched with other tools) parks with an error result.
+    const blocked = message.includes('blocked');
+    send({ type: 'tool_execution_end', isError: blocked, result: { terminate: true, park: true } });
     send({ type: 'agent_settled', runId });
     return waitFor('continue', () => {
       const next = 'run-' + ++run;
@@ -467,6 +469,38 @@ it('/pi reload waits for a running async continuation; new messages wait for the
     );
     expect(alive(hostPid)).toBe(false);
     expect(readLines(join(root, 'starts'))).toHaveLength(2);
+    trackHost(channel.folder, join(root, 'sessions'));
+  } finally {
+    queue.abortChannelTask(channel.jid);
+    await invoke.shutdownResidentAgents();
+    await queue.stopProcessingLoop({ timeoutMs: 1000 });
+    db.closeDb();
+  }
+}, 30_000);
+
+it('a blocked work decision (parked with an error result) is waiting, not a missing reply', async () => {
+  const root = newRoot();
+  const piBin = writeFixturePi(root, 'pi-fixture');
+  setupEnv(root, piBin);
+  const { db, queue, invoke } = await bootGateway();
+  db.registerChannel(channel);
+  queue.startProcessingLoop();
+  try {
+    db.enqueueMessage({
+      channelJid: channel.jid,
+      sender: 'user',
+      senderName: 'User',
+      content: 'blocked park',
+      timestamp: new Date().toISOString(),
+    });
+    await vi.waitFor(() => expect(db.getQueuedMessage(1)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+    expect(
+      mocks.send.mock.calls
+        .map(([, text]) => String(text))
+        .filter((t) => t.includes('Agent error')),
+    ).toEqual([]);
     trackHost(channel.folder, join(root, 'sessions'));
   } finally {
     queue.abortChannelTask(channel.jid);
