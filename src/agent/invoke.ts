@@ -125,7 +125,7 @@ interface ActiveRpcInvocation {
   reload?: () => void;
   /** This Pi is being ended for a reload; new input waits for the next Pi. */
   reloading?: boolean;
-  /** A requested `/pi reload` keeps new input for the next Pi. */
+  /** New input waits for the next Pi: this one is ending, or `/pi reload` was requested. */
   holdsInput?: () => boolean;
   /** This Pi runs outdated code and is replaced once it has no work. */
   stale?: () => boolean;
@@ -209,14 +209,13 @@ export function reloadResidentAgent(channelFolder: string): boolean {
 
 /** This channel's Pi is ending for a reload; its queued messages wait for the next one. */
 export function isResidentReloading(channelFolder: string): boolean {
-  const connection = activeRpcInvocations.get(channelFolder);
-  return Boolean(connection?.reloading || connection?.holdsInput?.());
+  return activeRpcInvocations.get(channelFolder)?.holdsInput?.() ?? false;
 }
 
 /** Cheap poll-loop guard: true only while some reload keeps input back. */
 export function hasReloadingResidents(): boolean {
   for (const connection of activeRpcInvocations.values())
-    if (connection.reloading || connection.holdsInput?.()) return true;
+    if (connection.holdsInput?.()) return true;
   return false;
 }
 
@@ -678,7 +677,7 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
       if (
         activeInvocation.closing ||
         detaching ||
-        // `/pi reload`: later messages wait for the next Pi instead of joining this one.
+        // Later messages wait for the next Pi instead of joining this one.
         holdsInput() ||
         (persistent &&
           (nativeRunId
@@ -956,7 +955,7 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
       activeInvocation.request = (nextPrompt, nextOpts) => {
         // Input for an idle outdated Pi goes to its replacement.
         maybeReload(0);
-        if (detaching || activeInvocation.reloading || holdsInput()) {
+        if (detaching || holdsInput()) {
           return Promise.resolve({
             ok: false,
             text: '',
@@ -1042,7 +1041,8 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
           promptGuarded,
           legacyAgentEndPending,
           settingsNotice,
-          reloadRequested: reloadRequested || Boolean(activeInvocation.reloading),
+          reloadRequested,
+          reloading: Boolean(activeInvocation.reloading),
           orphanPromptId:
             promptCommandId && pendingCommands.has(promptCommandId)
               ? promptCommandId
@@ -1225,6 +1225,8 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
         },
         'Reattached resident Pi',
       );
+      // Ending is final: this Gateway holds input back and watches for the exit too.
+      if (state.reloading) endForReload();
       const replayed = () => {
         replayPending = false;
         maybeReload();
@@ -1244,10 +1246,12 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
     }
 
     /**
-     * `/pi reload` keeps later input for the next Pi, except while background
-     * subagents run: they can take hours, so this Pi keeps answering meanwhile.
+     * An ending Pi reads no more input, even if it starts another run by itself.
+     * Before that, `/pi reload` keeps later input for the next Pi, except while
+     * background subagents run: they can take hours, so this Pi keeps answering.
      */
     function holdsInput(): boolean {
+      if (activeInvocation.reloading) return true;
       return reloadRequested && !hasLiveSubagentRuns(supervisorTempRoot);
     }
 
@@ -1262,15 +1266,20 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
       if (activeInvocation.closing || detaching || finished || activeInvocation.reloading) return;
       if (!reloadRequested && !isStale(maxAgeMs)) return;
       if (hasLiveSubagentRuns(supervisorTempRoot)) return;
-      activeInvocation.reloading = true;
       logger.info({ channelFolder, requested: reloadRequested }, 'Ending resident Pi for reload');
+      endForReload();
+      // Persisted at once: the next Gateway must not send input to an ending Pi.
+      writeCheckpoint();
+    }
+
+    function endForReload(): void {
+      activeInvocation.reloading = true;
       proc.stdin.end();
       forceKillTimer = setTimeout(() => {
         logger.warn({ channelFolder }, 'Pi did not exit for reload; terminating it');
         proc.kill('SIGTERM');
         forceKillTimer = setTimeout(() => proc.kill('SIGKILL'), 5000);
       }, RELOAD_EXIT_TIMEOUT_MS);
-      scheduleCheckpoint();
     }
 
     /** Gateway shutdown: leave Pi running and hand its state to the next Gateway. */

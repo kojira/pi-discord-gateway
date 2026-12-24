@@ -54,6 +54,8 @@ afterEach(() => {
  * "progress" first posts an agy progress notice; "exit" exits after replying; "reject"
  * answers the prompt with success:false after <root>/release; "park" parks the run and
  * continues natively after <root>/continue, finishing after <root>/release.
+ * When its stdin ends, <root>/late-run makes it start a run by itself that finishes after
+ * <root>/release, and <root>/linger makes it stay, ignoring SIGTERM, until <root>/quit.
  */
 function writeFixturePi(root: string, name: string): string {
   const bin = join(root, name);
@@ -161,7 +163,25 @@ process.stdin.on('data', (chunk) => {
     if (command.type === 'prompt') reply(command.message);
   }
 });
-process.stdin.on('end', () => setTimeout(() => process.exit(0), 50));
+process.stdin.on('end', () => {
+  const linger = existsSync(join(root, 'linger'));
+  const exit = () => linger || setTimeout(() => process.exit(0), 50);
+  if (linger) {
+    rmSync(join(root, 'linger'));
+    process.on('SIGTERM', () => appendFileSync(join(root, 'signals'), 'SIGTERM:' + process.pid + '\\n'));
+    waitFor('quit', () => process.exit(0));
+  }
+  if (!existsSync(join(root, 'late-run'))) return exit();
+  rmSync(join(root, 'late-run'));
+  const runId = 'run-' + ++run;
+  send({ type: 'agent_start', runId });
+  appendFileSync(join(root, 'late-started'), '1');
+  waitFor('release', () => {
+    assistant('late reply from ' + me);
+    send({ type: 'agent_settled', runId });
+    exit();
+  });
+});
 `,
   );
   chmodSync(bin, 0o755);
@@ -1385,3 +1405,85 @@ it('unapplied settings are a failure on a current Pi and a pending update on an 
     await t.close();
   }
 }, 40_000);
+
+it('a message queued after an ending Pi starts a run stays pending for the new Pi', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    t.deploy('v2');
+    // Pi starts a run by itself although its input has ended.
+    await vi.waitFor(() => expect(existsSync(join(t.root, 'late-started'))).toBe(true), {
+      timeout: 10_000,
+    });
+    await sleep(200);
+    t.enqueue('two');
+    await sleep(500);
+    expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('pending');
+    expect(alive(oldHost)).toBe(true);
+
+    writeFileSync(join(t.root, 'release'), '1');
+    await vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+    t.track();
+    expect(t.texts()).toEqual([
+      'reply(one) from pi-fixture',
+      'late reply from pi-fixture',
+      'reply(two) from pi-fixture',
+    ]);
+    expect(t.prompts()).toEqual(['one', 'two']);
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    await t.close();
+  }
+}, 30_000);
+
+/** A background subagent run in the resident's own run store. */
+function writeSubagentRun(tempRoot: string, state: string) {
+  const run = join(tempRoot, 'async-subagent-runs', 'run-1');
+  mkdirSync(run, { recursive: true });
+  writeFileSync(join(run, 'status.json'), JSON.stringify({ state, pid: process.pid }));
+  if (state === 'running') return;
+  const ended = new Date(Date.now() - 60_000);
+  utimesSync(join(run, 'status.json'), ended, ended);
+}
+
+it('a Gateway restart while Pi is ending keeps messages for the new Pi, even with a live subagent', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    t.deploy('v2');
+    await vi.waitFor(() => expect(existsSync(join(t.root, 'late-started'))).toBe(true), {
+      timeout: 10_000,
+    });
+    // The late run launches a background subagent before the Gateway restarts.
+    writeSubagentRun(t.record().supervisorTempRoot, 'running');
+    await t.stop();
+    await t.start();
+    t.enqueue('two');
+    await sleep(1000);
+    expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('pending');
+    expect(alive(oldHost)).toBe(true);
+
+    writeFileSync(join(t.root, 'release'), '1');
+    await vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+    t.track();
+    expect(t.texts()).toEqual([
+      'reply(one) from pi-fixture',
+      'late reply from pi-fixture',
+      'reply(two) from pi-fixture',
+    ]);
+    expect(t.prompts()).toEqual(['one', 'two']);
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    await t.close();
+  }
+}, 30_000);
