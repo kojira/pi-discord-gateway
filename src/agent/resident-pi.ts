@@ -42,6 +42,8 @@ export interface ResidentPiRecord {
   launchedSettings: RuntimeSettings;
   supervisorTempRoot: string;
   startedAt: string;
+  /** Version of the Pi and extension code, taken before the spawn (pi-fingerprint.ts). */
+  fingerprint?: string;
   /** Resume state written by the attached Gateway; absent until the first checkpoint. */
   snapshot?: ResidentSnapshot;
 }
@@ -130,6 +132,7 @@ export function startResidentPi(options: {
   piBin: string;
   launchedSettings: RuntimeSettings;
   supervisorTempRoot: string;
+  fingerprint?: string;
 }): ResidentPiProcess {
   const socketPath = residentSocketPath(resolveChannelSessionDir(options.channelFolder));
   const launch: PiHostLaunch = {
@@ -153,6 +156,7 @@ export function startResidentPi(options: {
     launchedSettings: options.launchedSettings,
     supervisorTempRoot: options.supervisorTempRoot,
     startedAt: new Date().toISOString(),
+    fingerprint: options.fingerprint,
   };
   const proc = new ResidentPiProcess(options.channelFolder, record, 0);
   host.on('error', (error) => proc.failConnection(error));

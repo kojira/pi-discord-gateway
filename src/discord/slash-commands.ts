@@ -15,6 +15,7 @@ import {
   getChannelSessionStatus,
   getResidentPiBin,
   getResidentSettingsStatus,
+  isResidentStale,
   refreshResidentSettings,
   reloadResidentAgent,
   type ChannelSessionStatus,
@@ -464,7 +465,7 @@ async function handleReload(interaction: ChatInputCommandInteraction): Promise<v
   }
   await interaction.editReply({
     content: [
-      `Pi ${buildLabelFromPath(running, 'pi')} will end after its current work.`,
+      `Pi ${buildLabelFromPath(running, 'pi')} will end after its current work and background subagents.`,
       `The next message starts ${buildLabelFromPath(currentPiBin(), 'pi')}. Queued messages and the conversation are kept.`,
     ].join('\n'),
   });
@@ -1268,14 +1269,20 @@ function buildStatusMessage(
   return `\`\`\`text\n${formatTwoColumnRows(rows)}\n\`\`\``;
 }
 
-/** Running Pi build, and whether `/pi reload` would switch to the configured one. */
+/** Running Pi build, and whether an update is waiting for its current work. */
 export function formatPiVersion(channelFolder: string): string {
   const configured = buildLabelFromPath(currentPiBin(), 'pi');
   const runningBin = channelFolder ? getResidentPiBin(channelFolder) : undefined;
   if (!runningBin) return `not running (next start: ${configured})`;
   const running = buildLabelFromPath(runningBin, 'pi');
-  if (runningBin === currentPiBin()) return `${running} (configured)`;
-  return `${running} → configured ${configured} (/pi reload to update)`;
+  const stale = isResidentStale(channelFolder);
+  if (runningBin === currentPiBin()) {
+    return stale
+      ? `${running} (extension update applies automatically after current work)`
+      : `${running} (configured)`;
+  }
+  const when = stale ? 'automatically after current work' : 'at the next Pi start';
+  return `${running} → configured ${configured} (applies ${when})`;
 }
 
 function formatModelValue(effective: EffectiveChannelSettings): string {
