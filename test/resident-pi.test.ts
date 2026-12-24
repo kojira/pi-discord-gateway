@@ -1546,3 +1546,36 @@ it('a Pi that does not exit for a reload gets one SIGTERM, only after 30 seconds
     await t.close();
   }
 }, 60_000);
+
+it('a reply still being sent when an ending Pi exits is delivered before the new Pi answers', async () => {
+  const t = await setupAutoReload();
+  const delivered: string[] = [];
+  mocks.send.mockImplementation(async (_jid: string, text: string, signal?: AbortSignal) => {
+    if (text.startsWith('late reply')) await sleep(1000);
+    if (signal?.aborted) return false;
+    delivered.push(text);
+    return true;
+  });
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(delivered).toHaveLength(1), { timeout: 10_000 });
+    t.track();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    writeFileSync(join(t.root, 'release'), '1');
+    t.deploy('v2');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    t.enqueue('two');
+    await vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+    t.track();
+    expect(delivered).toEqual([
+      'reply(one) from pi-fixture',
+      'late reply from pi-fixture',
+      'reply(two) from pi-fixture',
+    ]);
+  } finally {
+    mocks.send.mockReset().mockResolvedValue(true);
+    await t.close();
+  }
+}, 30_000);

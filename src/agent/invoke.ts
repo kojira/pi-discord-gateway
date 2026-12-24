@@ -1892,7 +1892,10 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
             logger.error({ channelFolder, err: err.message }, 'Failed to report RPC disconnect'),
           );
         }
-        finish({ ok: false, text: '', error });
+        const end = () => finish({ ok: false, text: '', error });
+        // finish() aborts deliveries; a reloaded Pi's last reply must still be sent.
+        if (reloaded) void Promise.all([deliveryChain, consumptionChain]).then(end);
+        else end();
         return;
       }
       stderr = stderr.trim();
