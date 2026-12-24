@@ -1487,3 +1487,62 @@ it('a Gateway restart while Pi is ending keeps messages for the new Pi, even wit
     await t.close();
   }
 }, 30_000);
+
+it('a Pi that does not exit for a reload gets one SIGTERM, only after 30 seconds without work', async () => {
+  const t = await setupAutoReload();
+  const realNow = Date.now.bind(Date);
+  let offset = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+  /** Let the 30 seconds pass, and the once-per-second check run. */
+  const passTimeout = async () => {
+    offset += 31_000;
+    await sleep(2500);
+  };
+  const signals = () => readLines(join(t.root, 'signals'));
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    const oldPi = Number(t.starts()[0].split(':')[1]);
+    const { supervisorTempRoot } = t.record();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    writeFileSync(join(t.root, 'linger'), '1');
+    t.deploy('v2');
+    await vi.waitFor(() => expect(existsSync(join(t.root, 'late-started'))).toBe(true), {
+      timeout: 10_000,
+    });
+    await sleep(200);
+    t.enqueue('two');
+    await passTimeout();
+    expect(signals()).toEqual([]);
+
+    // The run ends, but its background subagent still works.
+    writeSubagentRun(supervisorTempRoot, 'running');
+    writeFileSync(join(t.root, 'release'), '1');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    await passTimeout();
+    expect(signals()).toEqual([]);
+
+    writeSubagentRun(supervisorTempRoot, 'complete');
+    await sleep(2500);
+    expect(signals()).toEqual([]);
+    await passTimeout();
+    expect(signals()).toEqual([`SIGTERM:${oldPi}`]);
+    // No SIGKILL follows for a Pi that is still shutting down.
+    offset += 60_000;
+    await sleep(6500);
+    expect(alive(oldPi)).toBe(true);
+    expect(alive(oldHost)).toBe(true);
+    expect(signals()).toHaveLength(1);
+    expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('pending');
+
+    writeFileSync(join(t.root, 'quit'), '1');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(3), { timeout: 10_000 });
+    t.track();
+    expect(t.texts()[2]).toBe('reply(two) from pi-fixture');
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    clock.mockRestore();
+    await t.close();
+  }
+}, 60_000);

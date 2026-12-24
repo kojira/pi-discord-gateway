@@ -285,8 +285,9 @@ export function resumeResidentAgent(
 const RPC_COMMAND_TIMEOUT_MS = 2 * 60_000;
 /** Polling reuses the fingerprint this long; an idle Pi's next request always re-checks. */
 const FINGERPRINT_MAX_AGE_MS = 5000;
-/** An idle Pi normally exits at once on stdin EOF; queued input waits for it. */
+/** An idle Pi normally exits at once on stdin EOF; one without work for this long gets SIGTERM. */
 const RELOAD_EXIT_TIMEOUT_MS = 30_000;
+const RELOAD_EXIT_CHECK_MS = 1000;
 const RPC_COMPACTION_TIMEOUT_MS = 10 * 60_000;
 const MAX_RPC_EVENT_BYTES = 4 * 1024 * 1024;
 // Pi events such as tool results and agent_end can embed base64 images that the
@@ -1275,11 +1276,26 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
     function endForReload(): void {
       activeInvocation.reloading = true;
       proc.stdin.end();
-      forceKillTimer = setTimeout(() => {
-        logger.warn({ channelFolder }, 'Pi did not exit for reload; terminating it');
+      let idleSince = Date.now();
+      const checkExit = () => {
+        // Pi can still start work by itself after its input ended; never interrupt that.
+        if (
+          replayPending ||
+          runActive ||
+          parked ||
+          compacting ||
+          hasLiveSubagentRuns(supervisorTempRoot)
+        )
+          idleSince = Date.now();
+        if (Date.now() - idleSince < RELOAD_EXIT_TIMEOUT_MS) {
+          forceKillTimer = setTimeout(checkExit, RELOAD_EXIT_CHECK_MS);
+          return;
+        }
+        // Only this Pi, and never SIGKILL: it may still be saving its state.
+        logger.warn({ channelFolder }, 'Pi did not exit for reload; sending SIGTERM');
         proc.kill('SIGTERM');
-        forceKillTimer = setTimeout(() => proc.kill('SIGKILL'), 5000);
-      }, RELOAD_EXIT_TIMEOUT_MS);
+      };
+      forceKillTimer = setTimeout(checkExit, RELOAD_EXIT_CHECK_MS);
     }
 
     /** Gateway shutdown: leave Pi running and hand its state to the next Gateway. */
