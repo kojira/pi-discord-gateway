@@ -107,7 +107,7 @@ The gateway registers a global `/pi` command on Discord:
 | `/pi thinking`      | Set model-specific thinking (through max); default clears the override                  |
 | `/pi new`           | Start a fresh session for this channel                                                  |
 | `/pi stop`          | Abort the current task and clear queued messages                                        |
-| `/pi reload`        | End this channel's Pi after its current work; next message uses the configured `PI_BIN` |
+| `/pi reload`        | Replace this channel's Pi after its current work; version updates do this automatically |
 | `/pi webhook`       | Send this channel's Pi activity trace to a selected Discord channel                     |
 | `/pi webhook-clear` | Disable monitoring and delete this channel's managed webhook                            |
 
@@ -283,8 +283,10 @@ identity, `pendingMessageCount` and normal prompt/settlement events; no new life
 With `PI_RESIDENT=true` (default) each channel's Pi runs behind a small detached
 `pi-host` process and a Unix socket, so stopping or restarting the Gateway leaves Pi
 running; the next Gateway reattaches and delivers what Pi produced meanwhile.
-`PI_BIN` is read at every Pi start, so changing it needs no Gateway restart;
-`/pi reload` moves a channel to the configured `PI_BIN`. See `docs/design/resident-pi.md`.
+`PI_BIN` is read at every Pi start, so changing it needs no Gateway restart. When
+`PI_BIN` or the code of Pi's configured extensions and packages changes, each resident
+Pi is replaced automatically once it has no request, run or background subagent;
+`/pi reload` requests the same replacement by hand. See `docs/design/resident-pi.md`.
 
 RPC events have no request IDs: a request is sent only with an empty Pi user queue,
 and the first subsequent user message marks consumption (transformed input is supported).

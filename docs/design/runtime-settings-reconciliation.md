@@ -60,9 +60,11 @@ running while the idle parent's model changes in place. This does not change the
 child's model/runtime or destroy its process or delayed result delivery. Parent
 idle is **not** evidence permitting process retirement.
 
-Executable, working-directory and extra-argument changes remain explicitly
-pending: full child/background idleness is not available, so Gateway does not
-retire the retained process automatically. Resetting to an unknown implicit Pi
+Working-directory and extra-argument changes remain explicitly pending; Gateway
+does not retire the retained process for them. A changed Pi executable or
+extension is not a setting: `resident-pi.md` ("Automatic replacement") defines
+when an outdated resident Pi is replaced, and the notice then announces that
+replacement instead of a failure. Resetting to an unknown implicit Pi
 default also remains pending; choose an explicit model/thinking selection to
 reconcile it. Input keeps flowing to the retained process in both cases, with
 the one-line notice above. Omitted native transaction fields mean retain, not reset. Explicit

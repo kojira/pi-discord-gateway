@@ -5,7 +5,7 @@ Status: user-approved direction (kojira: 「最初から常駐化でやってく
 ## Goal
 
 - Restarting the Gateway does not stop any channel's Pi. The new Gateway reattaches and delivers everything Pi emitted meanwhile, in order, once.
-- Each Pi start reads `PI_BIN` from the config file, so a Pi deploy only rewrites `PI_BIN`. Running Pis keep their version until they end.
+- Each Pi start reads `PI_BIN` from the config file, so a Pi deploy only rewrites `PI_BIN`. Running Pis keep their version until they are replaced (see "Automatic replacement").
 - `/pi reload` ends this channel's Pi after its current work; the next message starts the configured `PI_BIN`. `/pi status` shows running/configured Pi version and the Gateway version.
 
 Scope: persistent mode (`PI_RPC_PERSISTENT=true`, the production setting). Request-scoped mode is unchanged (direct stdio child, stopped with the Gateway).
@@ -25,7 +25,7 @@ launchd ─ Gateway (node dist/cli/index.js start)
 - `pi-host` is a small Node script in this repo. Pi's RPC mode is not changed: Pi still sees pipes and exits on stdin EOF.
 - The Gateway spawns `pi-host` with `detached: true` and `unref()`; launchd only kills the Gateway's own process group, so `pi-host` and Pi survive a Gateway stop.
 - Socket: `<SESSIONS_DIR>/.pi-hosts/<sha256(sessionDir)[:16]>.sock` (directory 0700). If that path exceeds the 103-byte `sun_path` limit, `<tmpdir>/piscord-<hash>.sock` is used. The chosen path is stored in the record.
-- Record: `<channel session dir>/pi-host.json` (atomic write). It holds socket path, host/Pi pid, `PI_BIN`, launch settings, subagents temp root, and the resume snapshot below. Deleted when Pi exits.
+- Record: `<channel session dir>/pi-host.json` (atomic write). It holds socket path, host/Pi pid, `PI_BIN`, launch settings, version fingerprint, subagents temp root, and the resume snapshot below. Deleted when Pi exits.
 
 ## Socket protocol
 
@@ -66,12 +66,36 @@ For each resumable record the Gateway connects, attaches after the snapshot seq,
 
 ## PI_BIN per spawn
 
-`currentPiBin()` re-reads the environment and config file (`PIDG_CONFIG` / default path) at each Pi start, model catalog listing and stats probe. `PI_BIN` is no longer part of the runtime-settings process identity: a changed `PI_BIN` is not an "unapplied setting" on a running Pi, it applies at the next start (or `/pi reload`).
+`currentPiBin()` re-reads the environment and config file (`PIDG_CONFIG` / default path) at each Pi start, model catalog listing and stats probe. `PI_BIN` is no longer part of the runtime-settings process identity: a changed `PI_BIN` is not an "unapplied setting" on a running Pi, it applies when that Pi is replaced.
 
 ## /pi reload and /pi status
 
-- `/pi reload`: marks the connection. When there is no Gateway request in flight and Pi is not parked waiting for an async child, the Gateway ends Pi's stdin without `clear_queue`/`abort` (Pi finishes its current state and exits normally; session history stays). Queued Discord messages remain pending; the next one starts a new Pi on the configured `PI_BIN`. With no resident Pi it says so.
-- `/pi status` adds `Pi version` (running label, configured label, and "reload to upgrade" when they differ) and `Gateway version`. Label: `pi-<commit12>` / `gateway-<commit12>` taken from the deploy artifact path, otherwise the file name / package version.
+- `/pi reload`: marks the connection. Once the work conditions under "Automatic replacement" hold, the Gateway ends Pi's stdin without `clear_queue`/`abort` (Pi finishes its current state and exits normally; session history stays). Queued Discord messages remain pending; the next one starts a new Pi on the configured `PI_BIN`. With no resident Pi it says so.
+- `/pi status` adds `Pi version` (running label, configured label, and whether an update applies automatically after the current work) and `Gateway version`. Label: `pi-<commit12>` / `gateway-<commit12>` taken from the deploy artifact path, otherwise the file name / package version.
+
+## Automatic replacement (D-AUTO-RELOAD-001)
+
+A resident Pi keeps the Pi and extension code it loaded at its start. The Gateway replaces it, without a command, when a new Pi would load different code.
+
+Version fingerprint (`src/agent/pi-fingerprint.ts`), taken before the spawn and stored in the record, so a change during startup already counts as an update. It is a SHA-256 over:
+
+- the resolved `PI_BIN` file and the `package.json` it belongs to. For a shell wrapper, also the JavaScript files it names by absolute path;
+- each extension in `extensions` of the agent directory's `settings.json` and in its `extensions/` directory, with the local modules it names by relative path. `node_modules` is not entered, and files no module refers to (backups, evidence) are not read;
+- each entry in `packages`: resolved path and `package.json`.
+
+The agent directory is the one a `PI_BIN` shell wrapper assigns to `PI_CODING_AGENT_DIR`, else the Gateway's own `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. Other settings and credentials are not included.
+
+- Polling computes it at most every 5 seconds, and unchanged files are only stat'ed. A request for an idle Pi always checks first, so it goes to the replacement.
+- If it cannot be read (settings being written, a configured extension missing, a wrapper that computes the agent directory), nothing is replaced and messages flow normally. The reason is logged once.
+- A record without a fingerprint counts as outdated, which replaces Pis from older Gateways once.
+
+Work conditions, shared with `/pi reload`. Pi is ended only when none of these exists: a Gateway request, a running or settling run, compaction, a parked run, an undelivered message, unread output after a reattach, a live background subagent. Every poll checks again.
+
+Background subagents are read from `status.json` of each run under the Pi's own subagents temp root (`src/agent/subagent-runs.ts`). Ended states are `complete`, `failed`, `partial`, `paused`, `stopped` and `rejected`; anything else, including an unreadable file, is live. A run whose owner process is gone is not live, nor is one silent for 24 hours, the limit pi-subagents uses itself. A run that ended seconds ago, or whose result Pi has not collected within 2 minutes, still counts, so its completion can reach the parent.
+
+Input: a waiting automatic replacement holds nothing back. Messages keep steering and starting requests on the current Pi until its stdin is ended. From then on they stay pending in the queue and start the new Pi in order. `/pi reload` still keeps later messages for the next Pi, except while background subagents run. A Pi that has not exited 30 seconds after its stdin ended is terminated.
+
+Limits: project-local `.pi` settings and extensions passed through `PI_EXTRA_FLAGS` are not part of the fingerprint. Package code changed without a new path or `package.json` is not noticed. A run that Pi starts by itself in the instant its stdin is ended is lost, as with `/pi reload` before.
 
 ## Deploy tool (pi-stack-deploy, branch `resident-pi`)
 
@@ -81,12 +105,11 @@ For each resumable record the Gateway connects, attaches after the snapshot seq,
 ## Non-goals / risks
 
 - Hard-kill duplicates (above). No multi-Gateway attach (a new attach replaces the old one).
-- `/pi reload` cannot see background subagents except via the parked flag; a child started without parking would be cancelled by Pi's EOF shutdown, as with `/pi stop` today.
 - Windows: `pi-host` uses Unix sockets; persistent mode on Windows is not supported by this change.
 
 ## Acceptance
 
 1. Kill (SIGTERM) the Gateway mid-turn, start it again: the reply arrives once, the row ends `done` once.
 2. Change `PI_BIN` in the config file: the next new Pi uses it without a Gateway restart; a running Pi keeps its binary.
-3. `/pi reload` ends the Pi after its current request; the next message starts the configured `PI_BIN`.
+3. An update, or `/pi reload`, ends the Pi after its current work; the next message starts the configured `PI_BIN`.
 4. `/pi status` shows running/configured Pi version and Gateway version.
