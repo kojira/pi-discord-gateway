@@ -93,9 +93,13 @@ Work conditions, shared with `/pi reload`. Pi is ended only when none of these e
 
 Background subagents are read from `status.json` of each run under the Pi's own subagents temp root (`src/agent/subagent-runs.ts`). Ended states are `complete`, `failed`, `partial`, `paused`, `stopped` and `rejected`; anything else, including an unreadable file, is live. A run whose owner process is gone is not live, nor is one silent for 24 hours, the limit pi-subagents uses itself. A run that ended seconds ago, or whose result Pi has not collected within 2 minutes, still counts, so its completion can reach the parent.
 
-Input: a waiting automatic replacement holds nothing back. Messages keep steering and starting requests on the current Pi until its stdin is ended. From then on they stay pending in the queue and start the new Pi in order. `/pi reload` still keeps later messages for the next Pi, except while background subagents run. A Pi that has not exited 30 seconds after its stdin ended is terminated.
+Input: a waiting automatic replacement holds nothing back. Messages keep steering and starting requests on the current Pi until its stdin is ended. From then on they stay pending in the queue and start the new Pi in order, even if the ending Pi starts another run by itself or the Gateway restarts; the snapshot records that Pi is ending. Replies the ending Pi still produces are delivered first. `/pi reload` still keeps later messages for the next Pi, except while background subagents run.
 
-Limits: project-local `.pi` settings and extensions passed through `PI_EXTRA_FLAGS` are not part of the fingerprint. Package code changed without a new path or `package.json` is not noticed. A run that Pi starts by itself in the instant its stdin is ended is lost, as with `/pi reload` before.
+An ending Pi that has not exited gets one SIGTERM, sent to that Pi process only, after 30 seconds in a row without a run, parked run, compaction or live background subagent. It never gets SIGKILL. If it ignores SIGTERM, messages stay pending until it exits or `/pi stop` is used.
+
+Limits: project-local `.pi` settings and extensions passed through `PI_EXTRA_FLAGS` are not part of the fingerprint. Package code changed without a new path or `package.json` is not noticed. A run that Pi starts by itself in the instant its stdin is ended can be cut short by Pi's own exit, as with `/pi reload` before.
+
+A detached foreground subagent is not visible to the guard: pi-subagents keeps it only in Pi's memory and writes no `status.json`. If no other work condition holds, an automatic replacement or `/pi reload` ends Pi while that subagent still runs, and Pi's shutdown on stdin EOF cancels it, as with `/pi stop`.
 
 ## Deploy tool (pi-stack-deploy, branch `resident-pi`)
 
