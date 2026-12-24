@@ -201,6 +201,10 @@ describe('guarded runtime settings admission', () => {
     expect(f.reconciler.unappliedNotice()).toBe(
       '設定を test/missing / off に切り替えられませんでした（Model not found）。test/a / off のまま処理します。',
     );
+    // An outdated Pi is about to be replaced: say so instead of reporting a failure.
+    expect(f.reconciler.unappliedNotice(true)).toBe(
+      'Pi の更新があります。今の作業が終わったら自動で切り替えます（test/missing / off）。それまでは test/a / off で処理します。',
+    );
     f.reconciler.refresh();
     expect(f.send).toHaveBeenCalledTimes(2);
     // A new selection is attempted again and clears the notice once applied.

@@ -1,6 +1,15 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -45,6 +54,8 @@ afterEach(() => {
  * "progress" first posts an agy progress notice; "exit" exits after replying; "reject"
  * answers the prompt with success:false after <root>/release; "park" parks the run and
  * continues natively after <root>/continue, finishing after <root>/release.
+ * When its stdin ends, <root>/late-run makes it start a run by itself that finishes after
+ * <root>/release, and <root>/linger makes it stay, ignoring SIGTERM, until <root>/quit.
  */
 function writeFixturePi(root: string, name: string): string {
   const bin = join(root, name);
@@ -152,7 +163,25 @@ process.stdin.on('data', (chunk) => {
     if (command.type === 'prompt') reply(command.message);
   }
 });
-process.stdin.on('end', () => setTimeout(() => process.exit(0), 50));
+process.stdin.on('end', () => {
+  const linger = existsSync(join(root, 'linger'));
+  const exit = () => linger || setTimeout(() => process.exit(0), 50);
+  if (linger) {
+    rmSync(join(root, 'linger'));
+    process.on('SIGTERM', () => appendFileSync(join(root, 'signals'), 'SIGTERM:' + process.pid + '\\n'));
+    waitFor('quit', () => process.exit(0));
+  }
+  if (!existsSync(join(root, 'late-run'))) return exit();
+  rmSync(join(root, 'late-run'));
+  const runId = 'run-' + ++run;
+  send({ type: 'agent_start', runId });
+  appendFileSync(join(root, 'late-started'), '1');
+  waitFor('release', () => {
+    assistant('late reply from ' + me);
+    send({ type: 'agent_settled', runId });
+    exit();
+  });
+});
 `,
   );
   chmodSync(bin, 0o755);
@@ -167,6 +196,7 @@ function setupEnv(root: string, piBin: string, configFile?: string) {
     PI_RPC_PERSISTENT: 'true',
     PI_RESIDENT: 'true',
     PI_CWD: root,
+    PI_CODING_AGENT_DIR: join(root, 'agent'),
     PI_MODEL: '',
     PI_THINKING: '',
     PI_EXTRA_FLAGS: '',
@@ -360,7 +390,9 @@ it('reads PI_BIN at every Pi start; /pi reload ends the Pi after its current wor
     // A deploy switches PI_BIN in the config file without restarting the Gateway.
     writeFileSync(configFile, `PI_BIN=${binB}\n`);
     expect(invoke.getResidentPiBin(channel.folder)).toBe(binA); // running Pi keeps its binary
-    expect(formatPiVersion(channel.folder)).toBe('pi-a → configured pi-b (/pi reload to update)');
+    expect(formatPiVersion(channel.folder)).toBe(
+      'pi-a → configured pi-b (applies automatically after current work)',
+    );
 
     // /pi reload during work: nothing is interrupted, a queued message stays queued.
     expect(invoke.reloadResidentAgent(channel.folder)).toBe(true);
@@ -1132,3 +1164,418 @@ it('labels deploy artifacts by component and commit for /pi status', async () =>
   ).toBe('gateway-5850968fda65');
   expect(buildLabelFromPath('/usr/local/bin/pi', 'pi')).toBe('pi');
 });
+
+/** A Gateway over a fixture Pi whose agent directory has one extension. */
+async function setupAutoReload(env: Record<string, string> = {}) {
+  const root = newRoot();
+  setupEnv(root, writeFixturePi(root, 'pi-fixture'));
+  Object.assign(process.env, env);
+  mkdirSync(join(root, 'agent', 'extensions'), { recursive: true });
+  const deploy = (version: string) =>
+    writeFileSync(join(root, 'agent', 'extensions', 'ext.ts'), `export default '${version}';\n`);
+  deploy('v1');
+  const { readResidentRecord, writeResidentRecord } = await import('../src/agent/resident-pi.js');
+  const state = { gateway: await bootGateway() };
+  state.gateway.db.registerChannel(channel);
+  state.gateway.queue.startProcessingLoop();
+  const stop = async () => {
+    await state.gateway.queue.stopProcessingLoop({ timeoutMs: 5000 });
+    state.gateway.db.closeDb();
+  };
+  return {
+    root,
+    state,
+    deploy,
+    stop,
+    start: async () => {
+      state.gateway = await bootGateway();
+      state.gateway.queue.startProcessingLoop();
+    },
+    enqueue: (content: string) =>
+      state.gateway.db.enqueueMessage({
+        channelJid: channel.jid,
+        sender: 'user',
+        senderName: 'User',
+        content,
+        timestamp: new Date().toISOString(),
+      }),
+    texts: () => mocks.send.mock.calls.map(([, text]) => text as string),
+    starts: () => readLines(join(root, 'starts')),
+    prompts: () =>
+      readLines(join(root, 'commands'))
+        .map((line) => JSON.parse(line))
+        .filter((command) => command.type === 'prompt')
+        .map((command) => command.message.split('\n').at(-1)),
+    record: () => readResidentRecord(channel.folder)!,
+    writeRecord: (record: ReturnType<typeof readResidentRecord>) =>
+      writeResidentRecord(channel.folder, record!),
+    track: () => trackHost(channel.folder, join(root, 'sessions')),
+    close: async () => {
+      state.gateway.queue.abortChannelTask(channel.jid);
+      await state.gateway.invoke.shutdownResidentAgents();
+      await stop();
+    },
+  };
+}
+
+/** Longer than the fingerprint throttle, so polling has certainly re-checked. */
+const PAST_THROTTLE_MS = 5500;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+it('an update during work replaces Pi after the reply, once', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('slow one');
+    await vi.waitFor(() => expect(t.prompts()).toEqual(['slow one']), { timeout: 10_000 });
+    const oldHost = t.track();
+    t.deploy('v2');
+    await sleep(PAST_THROTTLE_MS);
+    expect(alive(oldHost)).toBe(true);
+    writeFileSync(join(t.root, 'release'), '1');
+    // No message or command is needed for the replacement.
+    await vi.waitFor(() => expect(alive(oldHost)).toBe(false), { timeout: 10_000 });
+    expect(t.texts()).toEqual(['reply(slow one) from pi-fixture']);
+
+    t.enqueue('two');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    const newHost = t.track();
+    await sleep(PAST_THROTTLE_MS);
+    expect(alive(newHost)).toBe(true);
+    expect(t.starts()).toHaveLength(2);
+    expect(t.texts()).toEqual(['reply(slow one) from pi-fixture', 'reply(two) from pi-fixture']);
+    const types = readLines(join(t.root, 'commands')).map((line) => JSON.parse(line).type);
+    expect(types).not.toContain('abort');
+    expect(types).not.toContain('clear_queue');
+  } finally {
+    await t.close();
+  }
+}, 40_000);
+
+it('messages arriving for an idle outdated Pi go to its replacement once, in order', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    await vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(1)?.status).toBe('done'));
+    t.deploy('v2');
+    t.enqueue('two');
+    // Arrives while the old Pi is ending.
+    await vi.waitFor(
+      () => expect(t.state.gateway.invoke.isResidentReloading(channel.folder)).toBe(true),
+      { interval: 2 },
+    );
+    t.enqueue('three');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(3), { timeout: 10_000 });
+    expect(alive(oldHost)).toBe(false);
+    t.track();
+    expect(t.texts().slice(1)).toEqual([
+      'reply(two) from pi-fixture',
+      'reply(three) from pi-fixture',
+    ]);
+    expect(t.prompts()).toEqual(['one', 'two', 'three']);
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    await t.close();
+  }
+}, 30_000);
+
+it('a resident Pi without a recorded version is replaced once', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    await t.stop();
+    const { fingerprint, ...legacy } = t.record();
+    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    t.writeRecord(legacy);
+
+    await t.start();
+    await vi.waitFor(() => expect(alive(oldHost)).toBe(false), { timeout: 10_000 });
+    t.enqueue('two');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    const newHost = t.track();
+    // The recorded version survives another Gateway restart.
+    await t.stop();
+    await t.start();
+    await sleep(PAST_THROTTLE_MS);
+    expect(alive(newHost)).toBe(true);
+    expect(t.starts()).toHaveLength(2);
+    expect(t.texts()).toEqual(['reply(one) from pi-fixture', 'reply(two) from pi-fixture']);
+  } finally {
+    await t.close();
+  }
+}, 40_000);
+
+it('a running background subagent holds back the replacement and /pi reload across a Gateway restart, while messages are answered', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const host = t.track();
+    const run = join(t.record().supervisorTempRoot, 'async-subagent-runs', 'run-1');
+    const writeStatus = (state: string) =>
+      writeFileSync(join(run, 'status.json'), JSON.stringify({ state, pid: process.pid }));
+    mkdirSync(run, { recursive: true });
+    writeStatus('running');
+    t.deploy('v2');
+    t.enqueue('two');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    const { formatPiVersion } = await import('../src/discord/slash-commands.js');
+    await vi.waitFor(
+      () =>
+        expect(formatPiVersion(channel.folder)).toBe(
+          'pi-fixture (extension update applies automatically after current work)',
+        ),
+      { timeout: 10_000 },
+    );
+
+    await t.stop();
+    await t.start();
+    await vi.waitFor(() =>
+      expect(t.state.gateway.invoke.reloadResidentAgent(channel.folder)).toBe(true),
+    );
+    t.enqueue('three');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(3), { timeout: 10_000 });
+    await sleep(PAST_THROTTLE_MS);
+    expect(alive(host)).toBe(true);
+    expect(t.starts()).toHaveLength(1);
+
+    writeStatus('complete');
+    const ended = new Date(Date.now() - 60_000);
+    utimesSync(join(run, 'status.json'), ended, ended);
+    await vi.waitFor(() => expect(alive(host)).toBe(false), { timeout: 10_000 });
+    t.enqueue('four');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(4), { timeout: 10_000 });
+    t.track();
+    expect(t.prompts()).toEqual(['one', 'two', 'three', 'four']);
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    await t.close();
+  }
+}, 50_000);
+
+it('an unreadable version neither replaces Pi nor holds messages', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const host = t.track();
+    writeFileSync(join(t.root, 'agent', 'settings.json'), '{ half written');
+    await sleep(PAST_THROTTLE_MS);
+    t.enqueue('two');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    expect(alive(host)).toBe(true);
+    expect(t.starts()).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
+}, 30_000);
+
+it('unapplied settings are a failure on a current Pi and a pending update on an outdated one', async () => {
+  // The fixture never reports a thinking level, like a Pi that predates the level.
+  const t = await setupAutoReload({ PI_MODEL: 'prov/model' });
+  const notices = () => t.texts().filter((text) => !text.startsWith('reply('));
+  const done = (rowid: number) =>
+    vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(rowid)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+  try {
+    t.enqueue('one');
+    await done(1);
+    t.track();
+    t.state.gateway.db.setChannelThinkingOverride(channel.jid, 'high');
+    t.enqueue('two');
+    await done(2);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]).toContain('切り替えられませんでした');
+
+    const run = join(t.record().supervisorTempRoot, 'async-subagent-runs', 'run-1');
+    mkdirSync(run, { recursive: true });
+    writeFileSync(join(run, 'status.json'), JSON.stringify({ state: 'running', pid: process.pid }));
+    t.deploy('v2');
+    t.enqueue('three');
+    await done(3);
+    expect(notices()).toHaveLength(2);
+    expect(notices()[1]).toContain('今の作業が終わったら自動で切り替えます');
+    expect(notices()[1]).not.toContain('切り替えられませんでした');
+    expect(t.starts()).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
+}, 40_000);
+
+it('a message queued after an ending Pi starts a run stays pending for the new Pi', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    t.deploy('v2');
+    // Pi starts a run by itself although its input has ended.
+    await vi.waitFor(() => expect(existsSync(join(t.root, 'late-started'))).toBe(true), {
+      timeout: 10_000,
+    });
+    await sleep(200);
+    t.enqueue('two');
+    await sleep(500);
+    expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('pending');
+    expect(alive(oldHost)).toBe(true);
+
+    writeFileSync(join(t.root, 'release'), '1');
+    await vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+    t.track();
+    expect(t.texts()).toEqual([
+      'reply(one) from pi-fixture',
+      'late reply from pi-fixture',
+      'reply(two) from pi-fixture',
+    ]);
+    expect(t.prompts()).toEqual(['one', 'two']);
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    await t.close();
+  }
+}, 30_000);
+
+/** A background subagent run in the resident's own run store. */
+function writeSubagentRun(tempRoot: string, state: string) {
+  const run = join(tempRoot, 'async-subagent-runs', 'run-1');
+  mkdirSync(run, { recursive: true });
+  writeFileSync(join(run, 'status.json'), JSON.stringify({ state, pid: process.pid }));
+  if (state === 'running') return;
+  const ended = new Date(Date.now() - 60_000);
+  utimesSync(join(run, 'status.json'), ended, ended);
+}
+
+it('a Gateway restart while Pi is ending keeps messages for the new Pi, even with a live subagent', async () => {
+  const t = await setupAutoReload();
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    t.deploy('v2');
+    await vi.waitFor(() => expect(existsSync(join(t.root, 'late-started'))).toBe(true), {
+      timeout: 10_000,
+    });
+    // The late run launches a background subagent before the Gateway restarts.
+    writeSubagentRun(t.record().supervisorTempRoot, 'running');
+    await t.stop();
+    await t.start();
+    t.enqueue('two');
+    await sleep(1000);
+    expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('pending');
+    expect(alive(oldHost)).toBe(true);
+
+    writeFileSync(join(t.root, 'release'), '1');
+    await vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+    t.track();
+    expect(t.texts()).toEqual([
+      'reply(one) from pi-fixture',
+      'late reply from pi-fixture',
+      'reply(two) from pi-fixture',
+    ]);
+    expect(t.prompts()).toEqual(['one', 'two']);
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    await t.close();
+  }
+}, 30_000);
+
+it('a Pi that does not exit for a reload gets one SIGTERM, only after 30 seconds without work', async () => {
+  const t = await setupAutoReload();
+  const realNow = Date.now.bind(Date);
+  let offset = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+  /** Let the 30 seconds pass, and the once-per-second check run. */
+  const passTimeout = async () => {
+    offset += 31_000;
+    await sleep(2500);
+  };
+  const signals = () => readLines(join(t.root, 'signals'));
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(1), { timeout: 10_000 });
+    const oldHost = t.track();
+    const oldPi = Number(t.starts()[0].split(':')[1]);
+    const { supervisorTempRoot } = t.record();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    writeFileSync(join(t.root, 'linger'), '1');
+    t.deploy('v2');
+    await vi.waitFor(() => expect(existsSync(join(t.root, 'late-started'))).toBe(true), {
+      timeout: 10_000,
+    });
+    await sleep(200);
+    t.enqueue('two');
+    await passTimeout();
+    expect(signals()).toEqual([]);
+
+    // The run ends, but its background subagent still works.
+    writeSubagentRun(supervisorTempRoot, 'running');
+    writeFileSync(join(t.root, 'release'), '1');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    await passTimeout();
+    expect(signals()).toEqual([]);
+
+    writeSubagentRun(supervisorTempRoot, 'complete');
+    await sleep(2500);
+    expect(signals()).toEqual([]);
+    await passTimeout();
+    expect(signals()).toEqual([`SIGTERM:${oldPi}`]);
+    // No SIGKILL follows for a Pi that is still shutting down.
+    offset += 60_000;
+    await sleep(6500);
+    expect(alive(oldPi)).toBe(true);
+    expect(alive(oldHost)).toBe(true);
+    expect(signals()).toHaveLength(1);
+    expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('pending');
+
+    writeFileSync(join(t.root, 'quit'), '1');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(3), { timeout: 10_000 });
+    t.track();
+    expect(t.texts()[2]).toBe('reply(two) from pi-fixture');
+    expect(t.starts()).toHaveLength(2);
+  } finally {
+    clock.mockRestore();
+    await t.close();
+  }
+}, 60_000);
+
+it('a reply still being sent when an ending Pi exits is delivered before the new Pi answers', async () => {
+  const t = await setupAutoReload();
+  const delivered: string[] = [];
+  mocks.send.mockImplementation(async (_jid: string, text: string, signal?: AbortSignal) => {
+    if (text.startsWith('late reply')) await sleep(1000);
+    if (signal?.aborted) return false;
+    delivered.push(text);
+    return true;
+  });
+  try {
+    t.enqueue('one');
+    await vi.waitFor(() => expect(delivered).toHaveLength(1), { timeout: 10_000 });
+    t.track();
+    writeFileSync(join(t.root, 'late-run'), '1');
+    writeFileSync(join(t.root, 'release'), '1');
+    t.deploy('v2');
+    await vi.waitFor(() => expect(t.texts()).toHaveLength(2), { timeout: 10_000 });
+    t.enqueue('two');
+    await vi.waitFor(() => expect(t.state.gateway.db.getQueuedMessage(2)?.status).toBe('done'), {
+      timeout: 10_000,
+    });
+    t.track();
+    expect(delivered).toEqual([
+      'reply(one) from pi-fixture',
+      'late reply from pi-fixture',
+      'reply(two) from pi-fixture',
+    ]);
+  } finally {
+    mocks.send.mockReset().mockResolvedValue(true);
+    await t.close();
+  }
+}, 30_000);

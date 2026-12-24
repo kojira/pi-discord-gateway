@@ -58,12 +58,18 @@ export class RuntimeSettingsReconciler {
     return `Desired settings pending${reason ? ` (${reason})` : ''}. Applied: ${this.applied}`;
   }
 
-  /** One line for the user while requests must run on the applied selection. */
-  unappliedNotice(): string | undefined {
+  /**
+   * One line for the user while requests must run on the applied selection.
+   * `updatePending`: this Pi is outdated and will be replaced automatically.
+   */
+  unappliedNotice(updatePending = false): string | undefined {
     const reason = this.currentUnapplied()?.reason;
     if (!reason || this.matchesDesired()) return undefined;
     const { model, thinking } = this.desired();
     const desired = [model, thinking].filter(Boolean).join(' / ') || '(default)';
+    if (updatePending) {
+      return `Pi の更新があります。今の作業が終わったら自動で切り替えます（${desired}）。それまでは ${this.applied} で処理します。`;
+    }
     return `設定を ${desired} に切り替えられませんでした（${reason}）。${this.applied} のまま処理します。`;
   }
 
