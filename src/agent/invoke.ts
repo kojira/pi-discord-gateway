@@ -1291,7 +1291,7 @@ function runRpcConnection(setup: RpcConnectionSetup): void {
           forceKillTimer = setTimeout(checkExit, RELOAD_EXIT_CHECK_MS);
           return;
         }
-        // Only this Pi, and never SIGKILL: it may still be saving its state.
+        // Only this Pi, once, and never SIGKILL. A Pi already shutting down exits at once.
         logger.warn({ channelFolder }, 'Pi did not exit for reload; sending SIGTERM');
         proc.kill('SIGTERM');
       };

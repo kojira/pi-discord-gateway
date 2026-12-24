@@ -95,7 +95,7 @@ Background subagents are read from `status.json` of each run under the Pi's own 
 
 Input: a waiting automatic replacement holds nothing back. Messages keep steering and starting requests on the current Pi until its stdin is ended. From then on they stay pending in the queue and start the new Pi in order, even if the ending Pi starts another run by itself or the Gateway restarts; the snapshot records that Pi is ending. Replies the ending Pi still produces are delivered first. `/pi reload` still keeps later messages for the next Pi, except while background subagents run.
 
-An ending Pi that has not exited gets one SIGTERM, sent to that Pi process only, after 30 seconds in a row without a run, parked run, compaction or live background subagent. It never gets SIGKILL. If it ignores SIGTERM, messages stay pending until it exits or `/pi stop` is used.
+An ending Pi that has not exited gets one SIGTERM, sent to that Pi process only, after 30 seconds in a row without a run, parked run, compaction or live background subagent. A Pi already in its own shutdown no longer handles SIGTERM, so the signal ends it at once. It never gets SIGKILL. If it still does not exit, messages stay pending until it does; `/pi stop` ends it but discards those pending messages.
 
 Limits: project-local `.pi` settings and extensions passed through `PI_EXTRA_FLAGS` are not part of the fingerprint. Package code changed without a new path or `package.json` is not noticed. A run that Pi starts by itself in the instant its stdin is ended can be cut short by Pi's own exit, as with `/pi reload` before.
 
