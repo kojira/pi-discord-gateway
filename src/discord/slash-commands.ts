@@ -1042,7 +1042,7 @@ function clearIncompatibleThinking(jid: string, ref: string): string | undefined
   const levels = hermitLevels(ref);
   if (!level || (levels ? levels.includes(level) : level !== 'max')) return undefined;
   clearChannelThinkingOverride(jid);
-  return `${ref} does not support thinking ${level}, so it was cleared; using the default. Change it with /pi thinking.`;
+  return `${ref} does not support thinking ${level}, so it was cleared. Change it with /pi thinking.`;
 }
 
 async function handleModelSet(interaction: ChatInputCommandInteraction): Promise<void> {
