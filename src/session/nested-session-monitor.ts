@@ -191,7 +191,8 @@ type OpenDirectoryResult = OpenedDirectory | { kind: 'missing' } | { kind: 'unav
  * on change, so finished children do not block new ones. Cursors are kept
  * until the route/file disappears, so overload cannot cause replay; at the
  * dormant caps new files are simply not admitted. Files born before
- * activation are always history, even when admitted late. Directory iteration is incremental and bounded per poll.
+ * activation (beyond FILE_CLOCK_LAG_MS) are always history, even when admitted
+ * late. Directory iteration is incremental and bounded per poll.
  */
 export class NestedSessionTraceMonitor {
   private readonly channels = new Map<string, ChannelCursor>();

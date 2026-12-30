@@ -114,13 +114,16 @@ describe('nested session trace monitoring', () => {
     ]);
   });
 
-  it('treats a child as new when its birthtime lags activation by a kernel tick', () => {
+  it.each([
+    [5, ['🧩 child fast-child started', expect.stringContaining('live output')]],
+    [50, []],
+  ])('treats a child born %i ms before activation as new only within a tick', (lag, expected) => {
     const parent = temporaryRoot();
     const root = join(parent, 'not-created-yet');
     const staged = join(parent, 'staged');
     const child = join(staged, 'parent', 'fast-child', 'session.jsonl');
     writeJsonl(child, [{ type: 'session_info', name: 'fast-child' }, assistant('live output')]);
-    const activatedAt = statSync(child).birthtimeMs + 5;
+    const activatedAt = statSync(child).birthtimeMs + lag;
     const lines: string[] = [];
     const monitor = new NestedSessionTraceMonitor({
       listSources: () => [{ jid: 'dc:source', root }],
@@ -131,7 +134,7 @@ describe('nested session trace monitoring', () => {
     renameSync(staged, root);
     monitor.pollOnce();
 
-    expect(lines).toEqual(['🧩 child fast-child started', expect.stringContaining('live output')]);
+    expect(lines).toEqual(expected);
   });
 
   it('reads a fast-completing child and forwards redacted, bounded tool previews', () => {

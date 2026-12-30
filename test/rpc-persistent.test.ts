@@ -214,13 +214,11 @@ describe('persistent RPC connection', () => {
     expect(first.ok).toBe(true);
     expect(hasResidentAgent('channel')).toBe(true);
     controller.abort(); // completed request cannot close its former connection
-    await vi.waitFor(
-      () =>
-        expect(connectionDelivery.onAssistantMessage).toHaveBeenCalledWith(
-          'child summary',
-          expect.any(AbortSignal),
-        ),
-      { timeout: 3000 },
+    await vi.waitFor(() =>
+      expect(connectionDelivery.onAssistantMessage).toHaveBeenCalledWith(
+        'child summary',
+        expect.any(AbortSignal),
+      ),
     );
     expect(connectionDelivery.onAssistantMessage.mock.calls.map(([text]) => text)).toEqual([
       'child done',
@@ -317,10 +315,8 @@ describe('persistent RPC connection', () => {
       expect(
         (await invokeAgent('channel', 'error-flood', { cwd: root, connectionDelivery })).ok,
       ).toBe(true);
-      await vi.waitFor(
-        () =>
-          expect(errors).toContain('Pi RPC pending error delivery exceeded the 4 MiB safety limit'),
-        { timeout: 3000 },
+      await vi.waitFor(() =>
+        expect(errors).toContain('Pi RPC pending error delivery exceeded the 4 MiB safety limit'),
       );
       expect(hasResidentAgent('channel')).toBe(false);
       expect(errors.filter((error) => error.length > 1000)).toHaveLength(1);

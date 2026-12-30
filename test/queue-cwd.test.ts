@@ -209,7 +209,7 @@ async function runQueuedMessage(cwdOverride: string): Promise<{ cwd?: string } |
         expect(invokeAgentMock).toHaveBeenCalledTimes(1);
         expect(sendResponseMock).toHaveBeenCalledTimes(1);
       },
-      { timeout: 2000, interval: 10 },
+      { interval: 10 },
     );
 
     return invokeAgentMock.mock.calls[0]?.[2] as { cwd?: string } | undefined;
