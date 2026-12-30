@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -634,10 +634,7 @@ process.stdin.on('data', (chunk) => {
   it('rejects an unbounded backlog of pending assistant deliveries', async () => {
     const root = makeFakePi(`
 import { writeFileSync } from 'node:fs';
-process.on('SIGTERM', () => {
-  writeFileSync(new URL('./ended', import.meta.url), '1');
-  process.exit(0);
-});
+writeFileSync(new URL('./pid', import.meta.url), String(process.pid));
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 let buffer = '';
 process.stdin.on('data', (chunk) => {
@@ -655,7 +652,10 @@ process.stdin.on('data', (chunk) => {
       cwd: root,
       // Nothing drains the backlog until the limit ends the Pi process.
       onAssistantMessage: () =>
-        vi.waitFor(() => expect(existsSync(join(root, 'ended'))).toBe(true)),
+        vi.waitFor(() => {
+          const pid = Number(readFileSync(join(root, 'pid'), 'utf8'));
+          expect(() => process.kill(pid, 0)).toThrow();
+        }),
     });
     expect(result).toEqual({
       ok: false,
@@ -723,8 +723,11 @@ process.stdin.on('data', (chunk) => {
     const controller = new AbortController();
     const invocation = invokeAgent('ch_kill', 'hello', { cwd: root, signal: controller.signal });
     // The child ignores SIGTERM only once it is running.
-    await vi.waitFor(() => expect(existsSync(join(root, 'ready'))).toBe(true));
-    controller.abort();
+    try {
+      await vi.waitFor(() => expect(existsSync(join(root, 'ready'))).toBe(true));
+    } finally {
+      controller.abort();
+    }
 
     const result = await Promise.race([
       invocation,
