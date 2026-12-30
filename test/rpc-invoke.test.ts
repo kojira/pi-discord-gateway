@@ -633,6 +633,11 @@ process.stdin.on('data', (chunk) => {
 
   it('rejects an unbounded backlog of pending assistant deliveries', async () => {
     const root = makeFakePi(`
+import { writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => {
+  writeFileSync(new URL('./ended', import.meta.url), '1');
+  process.exit(0);
+});
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 let buffer = '';
 process.stdin.on('data', (chunk) => {
@@ -648,9 +653,9 @@ process.stdin.on('data', (chunk) => {
 
     const result = await invokeAgent('ch_delivery_limit', 'hello', {
       cwd: root,
-      // Keep each delivery pending long enough for the RPC reader to observe
-      // the bounded backlog before normal parsing work drains it.
-      onAssistantMessage: () => new Promise((resolve) => setTimeout(resolve, 500)),
+      // Nothing drains the backlog until the limit ends the Pi process.
+      onAssistantMessage: () =>
+        vi.waitFor(() => expect(existsSync(join(root, 'ended'))).toBe(true)),
     });
     expect(result).toEqual({
       ok: false,
