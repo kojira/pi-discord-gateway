@@ -114,6 +114,26 @@ describe('nested session trace monitoring', () => {
     ]);
   });
 
+  it('treats a child as new when its birthtime lags activation by a kernel tick', () => {
+    const parent = temporaryRoot();
+    const root = join(parent, 'not-created-yet');
+    const staged = join(parent, 'staged');
+    const child = join(staged, 'parent', 'fast-child', 'session.jsonl');
+    writeJsonl(child, [{ type: 'session_info', name: 'fast-child' }, assistant('live output')]);
+    const activatedAt = statSync(child).birthtimeMs + 5;
+    const lines: string[] = [];
+    const monitor = new NestedSessionTraceMonitor({
+      listSources: () => [{ jid: 'dc:source', root }],
+      emit: (_source, line) => lines.push(line),
+      now: () => activatedAt,
+    });
+    monitor.pollOnce();
+    renameSync(staged, root);
+    monitor.pollOnce();
+
+    expect(lines).toEqual(['🧩 child fast-child started', expect.stringContaining('live output')]);
+  });
+
   it('reads a fast-completing child and forwards redacted, bounded tool previews', () => {
     const root = temporaryRoot();
     const { monitor, lines } = harness(root);

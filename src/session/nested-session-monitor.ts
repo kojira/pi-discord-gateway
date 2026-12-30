@@ -56,6 +56,9 @@ const MAX_PENDING_BYTES_PER_CHANNEL = 4 * 1024 * 1024;
 const MAX_PENDING_BYTES_GLOBAL = 16 * 1024 * 1024;
 const CONTINUITY_BYTES = 128;
 const LOG_THROTTLE_MS = 60_000;
+// Linux stamps files with the time of the last kernel tick, up to 10 ms behind
+// Date.now(). A file created just after activation can look slightly older than it.
+const FILE_CLOCK_LAG_MS = 10;
 
 export interface NestedSessionSource {
   jid: string;
@@ -521,7 +524,8 @@ export class NestedSessionTraceMonitor {
       // A transcript whose birthtime clearly predates activation is history
       // even when it is admitted after the initial discovery completed.
       const bornBeforeActivation =
-        opened.stats.birthtimeMs > 0 && opened.stats.birthtimeMs < state.activatedAtMs - 1;
+        opened.stats.birthtimeMs > 0 &&
+        opened.stats.birthtimeMs < state.activatedAtMs - FILE_CLOCK_LAG_MS;
       const createdAfterActivation =
         (state.initialDiscoveryComplete && !bornBeforeActivation) ||
         (opened.stats.birthtimeMs > 0 && opened.stats.birthtimeMs > state.activatedAtMs + 1);
