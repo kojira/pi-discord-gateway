@@ -66,6 +66,7 @@ import {
   resolveThinkingForModel,
   toModelChoiceName,
   thinkingChoices,
+  type AvailableModelInfo,
 } from '../agent/model-catalog.js';
 import {
   buildThinkingAdjustmentMessage,
@@ -1035,19 +1036,13 @@ async function handleStatus(interaction: ChatInputCommandInteraction): Promise<v
   });
 }
 
-async function rejectIncompatibleModel(
-  interaction: ChatInputCommandInteraction,
-  channel: RegisteredChannel,
-  ref: string,
-) {
-  const level = channel.thinkingOverride || config.piThinking;
+// A saved level the new model cannot use must not block the model change.
+function clearIncompatibleThinking(jid: string, ref: string): string | undefined {
+  const level = getChannel(jid)?.thinkingOverride;
   const levels = hermitLevels(ref);
-  if (!level || (levels ? levels.includes(getDesiredThinkingLevel(channel)) : level !== 'max'))
-    return false;
-  await interaction.editReply({
-    content: `${ref} does not support ${level}. Choose a compatible thinking level or default first.`,
-  });
-  return true;
+  if (!level || (levels ? levels.includes(level) : level !== 'max')) return undefined;
+  clearChannelThinkingOverride(jid);
+  return `${ref} does not support thinking ${level}, so it was cleared. Change it with /pi thinking.`;
 }
 
 async function handleModelSet(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -1069,8 +1064,8 @@ async function handleModelSet(interaction: ChatInputCommandInteraction): Promise
     return;
   }
 
-  if (await rejectIncompatibleModel(interaction, channel, selectedModel.ref)) return;
   setChannelModelOverride(channel.jid, selectedModel.ref);
+  const clearedThinking = clearIncompatibleThinking(channel.jid, selectedModel.ref);
 
   // Re-read channel to use the persisted override in status/effective computation.
   const updated = getChannel(channel.jid)!;
@@ -1087,6 +1082,7 @@ async function handleModelSet(interaction: ChatInputCommandInteraction): Promise
     `Desired model saved as ${selectedModel.ref} for this channel.`,
     getResidentSettingsStatus(channel.folder),
   ];
+  if (clearedThinking) notes.push(clearedThinking);
   if (thinkingResolution.adjusted) {
     notes.push(
       buildThinkingAdjustmentMessage(
@@ -1108,11 +1104,11 @@ async function handleModelReset(interaction: ChatInputCommandInteraction): Promi
     return;
   }
 
+  let target: AvailableModelInfo | undefined;
   if (config.piModel) {
     const cwd = channel.cwdOverride || config.piCwd;
     const models = await refreshModelCatalog({ forceRefresh: true, requireSuccess: true, cwd });
-    const target = resolveModelReference(config.piModel, models);
-    if (target && (await rejectIncompatibleModel(interaction, channel, target.ref))) return;
+    target = resolveModelReference(config.piModel, models);
     if (!target) {
       await interaction.editReply({
         content: 'Cannot verify the default model; reset was not saved.',
@@ -1122,10 +1118,12 @@ async function handleModelReset(interaction: ChatInputCommandInteraction): Promi
   }
 
   clearChannelModelOverride(channel.jid);
+  const clearedThinking = target && clearIncompatibleThinking(channel.jid, target.ref);
 
   const updated = getChannel(channel.jid)!;
   const effective = computeEffectiveChannelSettings(updated);
   const notes = ['Model reset for this channel.'];
+  if (clearedThinking) notes.push(clearedThinking);
 
   if (updated.thinkingOverride && effective.thinkingAdjusted) {
     setChannelThinkingOverride(updated.jid, effective.effectiveThinking);

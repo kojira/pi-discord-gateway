@@ -116,6 +116,7 @@ export class RuntimeSettingsReconciler {
     this.onApplied?.(desired);
     if (desired.hermitIntent === 'unset') this.applied = `${desired.model} / (default)`;
     this.lastManaged = desired;
+    this.managedThinking = Boolean(desired.thinking);
     this.status = `Applied: ${this.applied}`;
     this.unapplied = undefined;
     return { ready: true, revision };
@@ -132,7 +133,12 @@ export class RuntimeSettingsReconciler {
         'Executable, working directory or arguments changed; retained work is preserved. Safe process retirement is not verified.',
       );
     }
-    if ((!desired.model && this.managedModel) || (!desired.thinking && this.managedThinking)) {
+    // A model change without a thinking level must still go through; it resets to the default below.
+    const resetThinking = !desired.thinking && this.managedThinking;
+    if (
+      (!desired.model && this.managedModel) ||
+      (resetThinking && desired.model === this.lastManaged.model)
+    ) {
       return this.pending(
         'Implicit Pi defaults cannot be resolved on a retained connection; choose explicit settings.',
       );
@@ -189,7 +195,7 @@ export class RuntimeSettingsReconciler {
       type: 'set_runtime_settings',
       expectedRevision: state.settingsRevision,
       ...(provider ? { provider, modelId } : {}),
-      ...(desired.thinking ? { thinkingLevel: desired.thinking } : {}),
+      ...(desired.thinking || resetThinking ? { thinkingLevel: desired.thinking || 'medium' } : {}),
     });
     if (!unchanged())
       return this.pending('Desired settings changed or connection closed during reconciliation');

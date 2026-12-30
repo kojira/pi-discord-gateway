@@ -249,3 +249,27 @@ it('publishes intent even when Pi already reports medium on reconnect or reset',
   }
   expect(applied).toEqual(['unset', 'medium', 'unset']);
 });
+
+it('applies a model change that drops the thinking level, resetting it to the default', async () => {
+  const f = setup({ ...initial, thinking: 'max' });
+  f.change({ model: 'test/b', thinking: undefined });
+  const applied = {
+    settingsRevision: 1,
+    model: { provider: 'test', id: 'b' },
+    thinkingLevel: 'medium',
+  };
+  f.send
+    .mockResolvedValueOnce({ success: true, data: { ...state, thinkingLevel: 'max' } })
+    .mockResolvedValueOnce({ success: true, data: { applied: true, ...applied } });
+  expect(await f.reconciler.reconcile()).toEqual({ ready: true, revision: 1 });
+  expect(f.send).toHaveBeenLastCalledWith({
+    type: 'set_runtime_settings',
+    expectedRevision: 0,
+    provider: 'test',
+    modelId: 'b',
+    thinkingLevel: 'medium',
+  });
+  f.send.mockResolvedValue({ success: true, data: { ...state, ...applied } });
+  expect(await f.reconciler.reconcile()).toEqual({ ready: true, revision: 1 });
+  expect(f.reconciler.unappliedNotice()).toBeUndefined();
+});
