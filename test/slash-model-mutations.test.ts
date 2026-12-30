@@ -172,11 +172,34 @@ it('saves explicit Hermit medium and max, rejects unsupported mutations, and cle
     expect(getChannel('dc:hermit')?.thinkingOverride).toBe(saved);
     if (level === 'off' || level === 'minimal')
       expect(editReply.mock.calls[0][0].content).toContain('Unsupported');
-    if (level === 'max') {
-      await handleInteraction(
-        command('model', id, 'hermit-shell/claude-opus-4-5').interaction as any,
-      );
-      expect(getChannel('dc:hermit')?.modelOverride).toBe(ref);
-    }
   }
+});
+
+it('saves the model and clears a thinking level it does not support', async () => {
+  for (const [id, from, level, to, saved] of [
+    ['off-to-5', 'hermit-shell/claude-opus-4-5', 'off', 'hermit-shell/claude-opus-5-6', ''],
+    ['max-to-45', 'hermit-shell/claude-opus-5-6', 'max', 'hermit-shell/claude-opus-4-5', ''],
+    ['max-to-other', 'hermit-shell/claude-opus-5-6', 'max', 'test/reason', ''],
+    ['high-kept', 'hermit-shell/claude-opus-4-5', 'high', 'hermit-shell/claude-opus-5-6', 'high'],
+  ]) {
+    channel(id, from, level);
+    const { interaction, editReply } = command('model', id, to);
+    await handleInteraction(interaction as any);
+    expect(getChannel(`dc:${id}`)?.modelOverride).toBe(to);
+    expect(getChannel(`dc:${id}`)?.thinkingOverride).toBe(saved);
+    const reply = editReply.mock.calls[0][0].content;
+    expect(reply).toContain(`Desired model saved as ${to}`);
+    if (saved) expect(reply).not.toContain('cleared');
+    else expect(reply).toContain(`does not support thinking ${level}, so it was cleared`);
+  }
+});
+
+it('resets the model and clears a thinking level the default does not support', async () => {
+  writeFileSync(join(root, 'models.txt'), modelTable);
+  channel('reset-max', 'hermit-shell/claude-opus-5-6', 'max');
+  const { interaction, editReply } = command('reset-model', 'reset-max');
+  await handleInteraction(interaction as any);
+  expect(getChannel('dc:reset-max')?.modelOverride).toBe('');
+  expect(getChannel('dc:reset-max')?.thinkingOverride).toBe('');
+  expect(editReply.mock.calls[0][0].content).toContain('so it was cleared');
 });
