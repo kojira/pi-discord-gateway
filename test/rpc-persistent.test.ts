@@ -400,12 +400,7 @@ describe('persistent RPC connection', () => {
       connectionDelivery: delivery,
     });
     expect(result).toEqual({ ok: true, text: '', parked: true });
-    await vi.waitFor(() =>
-      expect(delivery.onAssistantMessage).toHaveBeenCalledWith(
-        'async result',
-        expect.any(AbortSignal),
-      ),
-    );
+    await vi.waitFor(() => expect(delivery.onAssistantMessage).toHaveBeenCalledTimes(2));
     await new Promise((resolve) => setTimeout(resolve, 100));
     // These are distinct events: equal prose must not erase an explicit decision.
     expect(delivery.onAssistantMessage.mock.calls.map(([text]) => text)).toEqual([
