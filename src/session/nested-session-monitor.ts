@@ -56,6 +56,9 @@ const MAX_PENDING_BYTES_PER_CHANNEL = 4 * 1024 * 1024;
 const MAX_PENDING_BYTES_GLOBAL = 16 * 1024 * 1024;
 const CONTINUITY_BYTES = 128;
 const LOG_THROTTLE_MS = 60_000;
+// Linux stamps files with the time of the last kernel tick, up to 10 ms behind
+// Date.now(). A file created just after activation can look slightly older than it.
+const FILE_CLOCK_LAG_MS = 10;
 
 export interface NestedSessionSource {
   jid: string;
@@ -188,7 +191,8 @@ type OpenDirectoryResult = OpenedDirectory | { kind: 'missing' } | { kind: 'unav
  * on change, so finished children do not block new ones. Cursors are kept
  * until the route/file disappears, so overload cannot cause replay; at the
  * dormant caps new files are simply not admitted. Files born before
- * activation are always history, even when admitted late. Directory iteration is incremental and bounded per poll.
+ * activation (beyond FILE_CLOCK_LAG_MS) are always history, even when admitted
+ * late. Directory iteration is incremental and bounded per poll.
  */
 export class NestedSessionTraceMonitor {
   private readonly channels = new Map<string, ChannelCursor>();
@@ -521,7 +525,8 @@ export class NestedSessionTraceMonitor {
       // A transcript whose birthtime clearly predates activation is history
       // even when it is admitted after the initial discovery completed.
       const bornBeforeActivation =
-        opened.stats.birthtimeMs > 0 && opened.stats.birthtimeMs < state.activatedAtMs - 1;
+        opened.stats.birthtimeMs > 0 &&
+        opened.stats.birthtimeMs < state.activatedAtMs - FILE_CLOCK_LAG_MS;
       const createdAfterActivation =
         (state.initialDiscoveryComplete && !bornBeforeActivation) ||
         (opened.stats.birthtimeMs > 0 && opened.stats.birthtimeMs > state.activatedAtMs + 1);

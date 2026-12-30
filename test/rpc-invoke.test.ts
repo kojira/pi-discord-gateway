@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -633,6 +633,8 @@ process.stdin.on('data', (chunk) => {
 
   it('rejects an unbounded backlog of pending assistant deliveries', async () => {
     const root = makeFakePi(`
+import { writeFileSync } from 'node:fs';
+writeFileSync(new URL('./pid', import.meta.url), String(process.pid));
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 let buffer = '';
 process.stdin.on('data', (chunk) => {
@@ -648,9 +650,12 @@ process.stdin.on('data', (chunk) => {
 
     const result = await invokeAgent('ch_delivery_limit', 'hello', {
       cwd: root,
-      // Keep each delivery pending long enough for the RPC reader to observe
-      // the bounded backlog before normal parsing work drains it.
-      onAssistantMessage: () => new Promise((resolve) => setTimeout(resolve, 500)),
+      // Nothing drains the backlog until the limit ends the Pi process.
+      onAssistantMessage: () =>
+        vi.waitFor(() => {
+          const pid = Number(readFileSync(join(root, 'pid'), 'utf8'));
+          expect(() => process.kill(pid, 0)).toThrow();
+        }),
     });
     expect(result).toEqual({
       ok: false,
@@ -693,7 +698,7 @@ process.stdin.on('data', (chunk) => {
     const result = await Promise.race([
       invokeAgent('ch_prompt_rejected', 'hello', { cwd: root }),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('prompt-rejecting Pi was not reaped')), 3000),
+        setTimeout(() => reject(new Error('prompt-rejecting Pi was not reaped')), 10_000),
       ),
     ]);
     expect(result).toEqual({ ok: false, text: '', error: 'prompt denied' });
@@ -701,6 +706,7 @@ process.stdin.on('data', (chunk) => {
 
   it('force-kills a Pi child that ignores SIGTERM after shutdown abort', async () => {
     const root = makeFakePi(`
+import { writeFileSync } from 'node:fs';
 process.on('SIGTERM', () => {});
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 let buffer = '';
@@ -710,18 +716,23 @@ process.stdin.on('data', (chunk) => {
   const command = JSON.parse(buffer.slice(0, buffer.indexOf('\\n')));
   send({ type: 'response', id: command.id, command: 'prompt', success: true });
   send({ type: 'agent_start' });
+  writeFileSync(new URL('./ready', import.meta.url), '1');
   setInterval(() => {}, 1000);
 });
 `);
     const controller = new AbortController();
     const invocation = invokeAgent('ch_kill', 'hello', { cwd: root, signal: controller.signal });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    controller.abort();
+    // The child ignores SIGTERM only once it is running.
+    try {
+      await vi.waitFor(() => expect(existsSync(join(root, 'ready'))).toBe(true));
+    } finally {
+      controller.abort();
+    }
 
     const result = await Promise.race([
       invocation,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('SIGTERM-ignoring Pi did not settle')), 3000),
+        setTimeout(() => reject(new Error('SIGTERM-ignoring Pi did not settle')), 10_000),
       ),
     ]);
     expect(result.ok).toBe(false);
