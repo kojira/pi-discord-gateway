@@ -22,3 +22,11 @@ allowBuilds:
   esbuild: true
   koffi: false
   protobufjs: false
+
+# Transitive dependencies with published advisories. Drop an entry once the
+# parent package resolves to a fixed version by itself.
+overrides:
+  'undici@^6': 6.29.2
+  'ws@^8': 8.23.4
+  'brace-expansion@^5': 5.1.6
+  'fast-copy@^4': 4.3.6
