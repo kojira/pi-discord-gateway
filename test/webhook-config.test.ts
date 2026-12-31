@@ -300,7 +300,10 @@ describe('per-channel webhook configuration', () => {
       expect(db.recordChannelWebhookCreated(failedLease.lease_id, failedWebhook)).toBe(true);
       db.queueChannelWebhookProvisioningCleanup(failedLease.lease_id, failedWebhook);
       expect(db.getChannelWebhookProvisioning('dc:source')).toBeUndefined();
-      expect(db.getPendingWebhookCleanup('dc:source')).toEqual([failedWebhook, lateWebhook]);
+      // created_at has one-second precision, so the order depends on whether a second passed.
+      const pending = db.getPendingWebhookCleanup('dc:source');
+      expect(pending).toHaveLength(2);
+      expect(pending).toEqual(expect.arrayContaining([failedWebhook, lateWebhook]));
       expect(() => db.unregisterChannel('dc:source')).toThrow(/pending cleanup/);
     } finally {
       db.closeDb();
