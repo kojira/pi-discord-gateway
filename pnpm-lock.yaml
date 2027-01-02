@@ -29,8 +29,8 @@ importers:
         specifier: ^16.5.0
         version: 16.6.1
       minimatch:
-        specifier: ^10.0.1
-        version: 10.2.6
+        specifier: 11.0.26
+        version: 11.0.26
       pino:
         specifier: ^9.6.0
         version: 9.14.0
@@ -669,6 +669,12 @@ packages:
         integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==,
       }
     engines: { node: '>=18.18' }
+
+  '@isaacs/nonrecursive-glob-match@1.1.13':
+    resolution:
+      {
+        integrity: sha512-ap2HdFYRGVOtvlEWco4U6rroKG8eFIjVCZPggbCBzctGQ/b/U6AFpfYiQazEkpo7aHxf6e7rJjjuRttbcgCylQ==,
+      }
 
   '@jridgewell/sourcemap-codec@1.5.5':
     resolution:
@@ -2084,6 +2090,13 @@ packages:
       }
     engines: { node: 18 || 20 || >=22 }
 
+  minimatch@11.0.26:
+    resolution:
+      {
+        integrity: sha512-WI2868MTC3bkfoY/6xWsokxhcQe6vELiVHGqdC2u2d1trdIbSk3+fX9gVBkY84RXBP1zVntpcqySanCH9LzhJA==,
+      }
+    engines: { node: 20 || >=22 }
+
   minimist@1.2.8:
     resolution:
       {
@@ -3232,6 +3245,8 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
+  '@isaacs/nonrecursive-glob-match@1.1.13': {}
+
   '@jridgewell/sourcemap-codec@1.5.5': {}
 
   '@mariozechner/clipboard-darwin-arm64@0.3.9':
@@ -4011,6 +4026,11 @@ snapshots:
 
   minimatch@10.2.6:
     dependencies:
+      brace-expansion: 5.1.6
+
+  minimatch@11.0.26:
+    dependencies:
+      '@isaacs/nonrecursive-glob-match': 1.1.13
       brace-expansion: 5.1.6
 
   minimist@1.2.8: {}
